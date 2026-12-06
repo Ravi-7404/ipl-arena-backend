@@ -1,18 +1,16 @@
 import express from 'express';
-import {WebSocketServer, WebSocket} from 'ws';
-import {createServer} from 'node:http';
-import {randomBytes, createHash} from 'node:crypto';
-import {DatabaseSync} from 'node:sqlite';
-import {mkdirSync, existsSync} from 'node:fs';
-import {dirname, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { WebSocketServer, WebSocket } from 'ws';
+import { createServer } from 'node:http';
+import { randomBytes, createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
     P,
     PLAYERS,
     keys,
-    SETS,
-    setNo,
     counts,
     valid,
     strength,
@@ -27,7 +25,10 @@ import {
     sell,
     finish,
     xiValid,
-    optimize
+    optimize,
+    bidWindow,
+    setBidWindow,
+    currentPool
 } from './engine.mjs';
 
 import {
@@ -36,7 +37,7 @@ import {
     nextMatch
 } from './simulation.mjs';
 
-// DATABASE CONFIGURATION
+// DATABASE
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -45,9 +46,7 @@ const dbPath =
     resolve(here, 'data', 'arena.sqlite');
 
 if (dbPath !== ':memory:') {
-    mkdirSync(dirname(dbPath), {
-        recursive: true
-    });
+    mkdirSync(dirname(dbPath), { recursive: true });
 }
 
 const db = new DatabaseSync(dbPath);
@@ -55,7 +54,7 @@ const db = new DatabaseSync(dbPath);
 db.exec(`
     PRAGMA journal_mode=WAL;
 
-    CREATE TABLE IF NOT EXISTS rooms(
+    CREATE TABLE IF NOT EXISTS rooms (
         code TEXT PRIMARY KEY,
         state TEXT NOT NULL
     )
@@ -63,7 +62,6 @@ db.exec(`
 
 const put = db.prepare(`
     INSERT INTO rooms VALUES (?, ?)
-
     ON CONFLICT(code)
     DO UPDATE SET state = excluded.state
 `);
@@ -79,28 +77,31 @@ const rooms = new Map(
 
 const sockets = new Map();
 
-// Restore saved auctions after server restart.
+// RESTORE PREVIOUS AUCTIONS
 
 for (let r of rooms.values()) {
+    r.bidSeconds = bidWindow(r);
+
+    r.ai_mode = 'Adaptive competitive AI';
+
     if (r.phase === 'auction') {
         r.paused = true;
-
-        // Five-second recovery timer.
-        r.remain = 5;
+        r.remain = bidWindow(r);
 
         event(
             r,
             'pause',
             'Server recovered; host may resume'
         );
-
-        save(r);
     }
+
+    save(r);
 }
 
-// EXPRESS CONFIGURATION
+// EXPRESS SERVER
 
 const app = express();
+
 const server = createServer(app);
 
 const wss = new WebSocketServer({
@@ -111,13 +112,10 @@ const wss = new WebSocketServer({
 app.disable('x-powered-by');
 
 app.use(
-    express.json({
-        limit: '16kb'
-    })
+    express.json({ limit: '16kb' })
 );
 
 // CORS CONFIGURATION
-// GitHub Pages website is explicitly authorized.
 
 const allowed = new Set([
     'https://ravi-7404.github.io',
@@ -161,6 +159,7 @@ app.use((req, res, next) => {
     if (o) {
         res.set({
             'Access-Control-Allow-Origin': o,
+
             'Vary': 'Origin',
 
             'Access-Control-Allow-Headers':
@@ -182,7 +181,7 @@ app.use((req, res, next) => {
     next();
 });
 
-// SECURE DEVICE AUTHENTICATION
+// SESSION AUTHENTICATION
 
 const digest = t =>
     createHash('sha256')
@@ -204,7 +203,7 @@ const identity = (r, token, device) =>
         )
         : null;
 
-// PERSISTENT ROOM STATE
+// SAVE ROOM
 
 function save(r) {
     put.run(
@@ -212,6 +211,8 @@ function save(r) {
         JSON.stringify(r)
     );
 }
+
+// GENERATE PUBLIC ROOM STATE
 
 function publicState(r) {
     let con = sockets.get(r.code) || new Map();
@@ -241,6 +242,7 @@ function publicState(r) {
             bowling: b,
 
             valid: valid(t.squad),
+
             rating: strength(t.squad),
             xiRating: strength(t.xi)
         };
@@ -254,6 +256,8 @@ function publicState(r) {
         matches,
         ...state
     } = r;
+
+    let pool = currentPool(r);
 
     let out = {
         ...state,
@@ -271,26 +275,25 @@ function publicState(r) {
             r.cursor + 8
         ),
 
-        setName: r.current
-            ? SETS[r.round ? 9 : setNo(P[r.current])]
-            : 'Transition',
+        setName: pool?.name || 'Transition',
+
+        currentPool: pool,
 
         nextBid: nextBid(r),
 
-        // Complete sale information, including sequence,
-        // is retained in state.sold.
+        matches: matches.map(
+            ({ innings, ...m }) => ({
+                ...m,
 
-        matches: matches.map(({innings, ...m}) => ({
-            ...m,
-
-            scores: innings.map(
-                ({runs, wickets, balls}) => ({
-                    runs,
-                    wickets,
-                    balls
-                })
-            )
-        })),
+                scores: innings.map(
+                    ({ runs, wickets, balls }) => ({
+                        runs,
+                        wickets,
+                        balls
+                    })
+                )
+            })
+        ),
 
         standings: standings(r)
     };
@@ -317,7 +320,7 @@ function publicState(r) {
     return out;
 }
 
-// WEBSOCKET COMMUNICATION
+// WEBSOCKET MESSAGE DELIVERY
 
 function send(ws, obj) {
     if (ws.readyState === WebSocket.OPEN) {
@@ -350,6 +353,8 @@ function changed(r) {
     broadcast(r);
 }
 
+// ROOM LOOKUP
+
 function room(req, res) {
     let r = rooms.get(
         String(req.params.code || '').toUpperCase()
@@ -372,7 +377,9 @@ const rate = new Map();
 
 app.use('/api', (req, res, next) => {
     let k = req.ip;
+
     let now = Date.now();
+
     let v = rate.get(k);
 
     if (!v || now - v.start > 60000) {
@@ -403,13 +410,13 @@ app.get('/healthz', (req, res) => {
     });
 });
 
-// PLAYER DATABASE API
+// PLAYER DATABASE
 
 app.get('/api/players', (req, res) => {
     res.json(PLAYERS);
 });
 
-// CREATE AUCTION ROOM
+// CREATE NEW ROOM
 
 app.post('/api/rooms', (req, res) => {
     let {
@@ -433,7 +440,6 @@ app.post('/api/rooms', (req, res) => {
         code = randomBytes(3)
             .toString('hex')
             .toUpperCase();
-
     } while (rooms.has(code));
 
     let r = newRoom(
@@ -445,7 +451,9 @@ app.post('/api/rooms', (req, res) => {
     let token = secret();
 
     r.host = k;
+
     r.teams[k].owner = digest(token);
+
     r.teams[k].device = digest(device);
 
     rooms.set(code, r);
@@ -460,27 +468,27 @@ app.post('/api/rooms', (req, res) => {
     });
 });
 
-// GET ROOM INFORMATION
+// GET ROOM DETAILS
 
 app.get('/api/rooms/:code', (req, res) => {
     let r = room(req, res);
 
-    if (r) {
-        res.json({
-            code: r.code,
-            phase: r.phase,
+    if (!r) return;
 
-            teams: Object.fromEntries(
-                keys.map(k => [
-                    k,
-                    !!r.teams[k].owner
-                ])
-            )
-        });
-    }
+    res.json({
+        code: r.code,
+        phase: r.phase,
+
+        teams: Object.fromEntries(
+            keys.map(k => [
+                k,
+                !!r.teams[k].owner
+            ])
+        )
+    });
 });
 
-// JOIN OR RECONNECT TO ROOM
+// JOIN OR RECONNECT
 
 app.post('/api/rooms/:code/join', (req, res) => {
     let r = room(req, res);
@@ -551,10 +559,11 @@ app.post('/api/rooms/:code/join', (req, res) => {
     });
 });
 
-// MATCH SCORECARD API
+// MATCH SCORECARDS
 
 app.get(
     '/api/rooms/:code/matches/:id',
+
     (req, res) => {
         let r = room(req, res);
 
@@ -590,7 +599,7 @@ app.get(
     }
 );
 
-// ROOT ENDPOINT
+// SERVER ROOT PAGE
 
 app.get('/', (req, res) => {
     let file = resolve(
@@ -607,7 +616,7 @@ app.get('/', (req, res) => {
     }
 });
 
-// ERROR HANDLING
+// EXPRESS ERROR HANDLER
 
 app.use((err, req, res, next) => {
     console.error(err.message);
@@ -631,6 +640,7 @@ server.on('upgrade', (req, socket, head) => {
         );
 
         socket.destroy();
+
         return;
     }
 
@@ -647,7 +657,7 @@ server.on('upgrade', (req, socket, head) => {
     );
 });
 
-// LIVE MULTIPLAYER ROOM
+// MULTIPLAYER ROOM HANDLER
 
 wss.on('connection', (ws, code) => {
     let r = rooms.get(code);
@@ -679,7 +689,7 @@ wss.on('connection', (ws, code) => {
         try {
             let d = JSON.parse(raw.toString());
 
-            // Authenticate participant.
+            // Authenticate the browser session.
 
             if (!k) {
                 k = identity(
@@ -711,6 +721,7 @@ wss.on('connection', (ws, code) => {
                 }
 
                 broadcast(r);
+
                 return;
             }
 
@@ -729,6 +740,7 @@ wss.on('connection', (ws, code) => {
 
             let t = r.teams[k];
             let host = k === r.host;
+
             let a = d.action;
 
             // READY STATUS
@@ -769,7 +781,18 @@ wss.on('connection', (ws, code) => {
                 start(r, now);
             }
 
-            // ACCEPT BID
+            // SELECTABLE TIMER: 3 OR 5 SECONDS
+
+            else if (a === 'timer') {
+                setBidWindow(
+                    r,
+                    k,
+                    d.seconds,
+                    now
+                );
+            }
+
+            // PLACE BID
 
             else if (a === 'bid') {
                 if (
@@ -790,7 +813,7 @@ wss.on('connection', (ws, code) => {
                 );
             }
 
-            // PAUSE AND RESUME
+            // PAUSE / RESUME
 
             else if (
                 a === 'pause' &&
@@ -799,12 +822,12 @@ wss.on('connection', (ws, code) => {
             ) {
                 if (r.paused) {
                     r.deadline =
-                        now + Math.max(.2, r.remain);
+                        now + Math.max(0.2, r.remain);
 
-                    r.bot_at = now + .3;
+                    r.bot_at = now + 0.3;
                 } else {
                     r.remain = Math.max(
-                        .1,
+                        0.1,
                         r.deadline - now
                     );
                 }
@@ -850,7 +873,9 @@ wss.on('connection', (ws, code) => {
                         0,
                         i
                     );
-                } else if (!r.nominations.includes(i)) {
+                } else if (
+                    !r.nominations.includes(i)
+                ) {
                     r.nominations.push(i);
                 }
 
@@ -861,7 +886,7 @@ wss.on('connection', (ws, code) => {
                 );
             }
 
-            // COMPLETE DEMO AUCTION
+            // FINISH SOLO DEMO
 
             else if (
                 a === 'demo_finish' &&
@@ -886,8 +911,11 @@ wss.on('connection', (ws, code) => {
 
                 if (
                     !xiValid(ids, t.squad) ||
+
                     !ids.includes(d.keeper) ||
+
                     P[d.keeper].role !== 'WK' ||
+
                     !ids.includes(d.captain) ||
 
                     (
@@ -917,7 +945,7 @@ wss.on('connection', (ws, code) => {
                 );
             }
 
-            // AUTOMATIC BEST XI
+            // AUTO-SELECT PLAYING XI
 
             else if (
                 a === 'auto_xi' &&
@@ -932,7 +960,7 @@ wss.on('connection', (ws, code) => {
                 );
             }
 
-            // TOURNAMENT SIMULATION
+            // SIMULATE TOURNAMENT
 
             else if (
                 a === 'sim' &&
@@ -949,9 +977,7 @@ wss.on('connection', (ws, code) => {
                         )
                     )
                 ) {
-                    throw Error(
-                        'Invalid squad or XI'
-                    );
+                    throw Error('Invalid squad or XI');
                 }
 
                 r.phase = 'tournament';
@@ -991,7 +1017,7 @@ wss.on('connection', (ws, code) => {
         }
     });
 
-    // DISCONNECTION HANDLING
+    // Preserve ownership after disconnection.
 
     ws.on('close', () => {
         clearTimeout(authTimer);
@@ -1001,13 +1027,12 @@ wss.on('connection', (ws, code) => {
             con?.get(k) === ws
         ) {
             con.delete(k);
-
             broadcast(r);
         }
     });
 });
 
-// WEBSOCKET HEARTBEAT
+// CONNECTION HEARTBEAT
 
 setInterval(() => {
     for (let ws of wss.clients) {
@@ -1024,11 +1049,9 @@ setInterval(() => {
             rate.delete(k);
         }
     }
-
 }, 20000).unref();
 
-// REAL-TIME AUCTION ENGINE
-// Check auction deadlines every 80 milliseconds.
+// MAIN AUCTION PROCESSING LOOP
 
 setInterval(() => {
     for (let r of rooms.values()) {
@@ -1054,13 +1077,13 @@ setInterval(() => {
             changed(r);
         }
     }
-
 }, 80).unref();
 
-// START EXPRESS SERVER
+// START SERVER
 
 server.listen(
     Number(process.env.PORT || 8080),
+
     '0.0.0.0',
 
     () => console.log(
