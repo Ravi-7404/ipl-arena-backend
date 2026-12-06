@@ -1,0 +1,45 @@
+
+> ipl-arena-server@3.0.0 test
+> node --test tests/*.test.mjs
+
+TAP version 13
+# Full auction: 217 sales; 10 valid squads; 74 matches; champion SRH
+# Subtest: 300 unique players, role counts, marquee order, valid price ranges
+ok 1 - 300 unique players, role counts, marquee order, valid price ranges
+  ---
+  duration_ms: 2.258474
+  type: 'test'
+  ...
+# Subtest: bid deadline, self-bid, stale version, and increment enforcement
+ok 2 - bid deadline, self-bid, stale version, and increment enforcement
+  ---
+  duration_ms: 10.663254
+  type: 'test'
+  ...
+# Subtest: completion witness disjoint, affordable and valid; legal bid reserves funds
+ok 3 - completion witness disjoint, affordable and valid; legal bid reserves funds
+  ---
+  duration_ms: 15.798401
+  type: 'test'
+  ...
+# Subtest: full auction and 74 match tournament, scorecard consistency
+ok 4 - full auction and 74 match tournament, scorecard consistency
+  ---
+  duration_ms: 558.813505
+  type: 'test'
+  ...
+# Subtest: solo demo completion constructs valid XIs
+ok 5 - solo demo completion constructs valid XIs
+  ---
+  duration_ms: 9.506406
+  type: 'test'
+  ...
+1..5
+# tests 5
+# suites 0
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 684.190109
