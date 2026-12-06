@@ -13,7 +13,13 @@ const dbPath=process.env.DATABASE_PATH||resolve(here,'data','arena.sqlite');if(d
 const db=new DatabaseSync(dbPath);db.exec('PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS rooms(code TEXT PRIMARY KEY,state TEXT NOT NULL)');const put=db.prepare('INSERT INTO rooms VALUES (?,?) ON CONFLICT(code) DO UPDATE SET state=excluded.state');
 const rooms=new Map(db.prepare('SELECT code,state FROM rooms').all().map(x=>[x.code,JSON.parse(x.state)])),sockets=new Map();for(let r of rooms.values())if(r.phase==='auction'){r.paused=true;r.remain=3;event(r,'pause','Server recovered; host may resume');save(r)}
 const app=express(),server=createServer(app),wss=new WebSocketServer({noServer:true,maxPayload:16384});app.disable('x-powered-by');app.use(express.json({limit:'16kb'}));
-const allowed=new Set((process.env.ALLOWED_ORIGINS||'').split(',').map(x=>x.trim().replace(/\/$/,'')).filter(Boolean));
+const allowed = new Set([
+    'https://ravi-7404.github.io',
+    ...(process.env.ALLOWED_ORIGINS || '')
+        .split(',')
+        .map(x => x.trim().replace(/\/$/, ''))
+        .filter(Boolean)
+]);
 function originOK(req){let o=req.headers.origin;if(!o)return true;try{let u=new URL(o);return ['http:','https:'].includes(u.protocol)&&u.origin===o&&(allowed.has(o)||u.host===req.headers.host)}catch{return false}}
 app.use((req,res,next)=>{if(!originOK(req))return res.status(403).send('Origin not allowed. Configure ALLOWED_ORIGINS on the server.');let o=req.headers.origin;if(o){res.set({'Access-Control-Allow-Origin':o,'Vary':'Origin','Access-Control-Allow-Headers':'Content-Type, Authorization, X-Arena-Device','Access-Control-Allow-Methods':'GET,POST,OPTIONS','Access-Control-Max-Age':'600'})}res.set('Cache-Control','no-store');if(req.method==='OPTIONS')return res.sendStatus(204);next()});
 const digest=t=>createHash('sha256').update(t).digest('hex'),secret=()=>randomBytes(32).toString('base64url');
