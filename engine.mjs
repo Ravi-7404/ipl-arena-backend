@@ -1,5 +1,5 @@
-import {readFileSync} from 'node:fs';
-import {createHash} from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 export const PLAYERS = JSON.parse(
     readFileSync(new URL('./players.json', import.meta.url), 'utf8')
@@ -68,6 +68,84 @@ export function rng(seed) {
 
 export const clock = () => Date.now() / 1000;
 
+// CURRENT AUCTION SET
+
+export function currentPool(r) {
+    if (r.phase !== 'auction') return null;
+
+    const focus =
+        r.current ??
+        r.queue[r.cursor - 1] ??
+        r.queue[r.cursor];
+
+    if (!P[focus]) return null;
+
+    const index = r.round ? 9 : setNo(P[focus]);
+
+    const ids = r.round
+        ? [...r.queue]
+        : r.queue.filter(id => setNo(P[id]) === index);
+
+    return {
+        index,
+        name: SETS[index],
+        ids,
+        pending: r.queue.slice(r.cursor)
+            .filter(id => ids.includes(id))
+    };
+}
+
+// SELECTABLE 3 / 5 SECOND TIMER
+
+export const bidWindow = r =>
+    r.bidSeconds === 3 ? 3 : 5;
+
+export function setBidWindow(
+    r,
+    team,
+    seconds,
+    now = clock()
+) {
+    if (
+        team !== r.host ||
+        !['lobby', 'auction'].includes(r.phase)
+    ) {
+        throw Error('Only the host can change the bidding timer');
+    }
+
+    if (seconds !== 3 && seconds !== 5) {
+        throw Error('Choose 3 or 5 seconds');
+    }
+
+    if (seconds === bidWindow(r)) return false;
+
+    if (
+        r.phase === 'auction' &&
+        r.current &&
+        !r.paused &&
+        now >= r.deadline
+    ) {
+        throw Error('Current window expired; try on the next player');
+    }
+
+    r.bidSeconds = seconds;
+
+    if (r.phase === 'auction' && r.current) {
+        if (r.paused) r.remain = seconds;
+        else r.deadline = now + seconds;
+    }
+
+    if (r.phase === 'lobby') {
+        r.remain = seconds;
+    }
+
+    event(r, 'timer', `Host set bidding window to ${seconds}s`);
+
+    return true;
+}
+
+// SQUAD VALIDATION
+
 export const counts = ids => {
     let a = [0, 0, 0, 0, 0];
 
@@ -90,7 +168,8 @@ export const counts = ids => {
 export const valid = ids => {
     let [i, o, w, b, ib] = counts(ids);
 
-    return ids.length >= 18 &&
+    return (
+        ids.length >= 18 &&
         ids.length <= 24 &&
         i >= 12 &&
         i <= 18 &&
@@ -98,7 +177,8 @@ export const valid = ids => {
         o <= 8 &&
         w >= 1 &&
         b >= 5 &&
-        ib >= 2;
+        ib >= 2
+    );
 };
 
 export const strength = ids =>
@@ -118,7 +198,7 @@ export const xiValid = (ids, squad) =>
 
 export function bestXI(squad) {
     let dp = new Map([
-        ['0,0,0,0', {s: 0, ids: []}]
+        ['0,0,0,0', { s: 0, ids: [] }]
     ]);
 
     for (let id of squad) {
@@ -167,6 +247,8 @@ export function bestXI(squad) {
     );
 }
 
+// NEW AUCTION ROOM
+
 export function newRoom(code, seed, demo = false) {
     return {
         code,
@@ -201,16 +283,19 @@ export function newRoom(code, seed, demo = false) {
         bid: 0,
         deadline: 0,
         paused: false,
+        bidSeconds: 5,
         remain: 5,
         events: [],
         version: 0,
         round: 0,
         matches: [],
         champion: null,
-        ai_mode: 'Local strategy AI',
+        ai_mode: 'Adaptive competitive AI',
         nominations: []
     };
 }
+
+// BUDGET RESERVATION
 
 const cat = id =>
     +P[id].overseas * 3 +
@@ -223,7 +308,7 @@ const cat = id =>
     );
 
 const groups = pool => {
-    let g = Array.from({length: 6}, () => []);
+    let g = Array.from({ length: 6 }, () => []);
 
     for (let id of pool.sort((a, b) =>
         P[a].base - P[b].base ||
@@ -252,7 +337,11 @@ function options(g, offset, min, max) {
     let out = [];
 
     for (let n = min; n <= max; n++) {
-        for (let x = 0; x <= Math.min(n, a[0].length); x++) {
+        for (
+            let x = 0;
+            x <= Math.min(n, a[0].length);
+            x++
+        ) {
             for (
                 let y = 0;
                 y <= Math.min(n - x, a[1].length);
@@ -262,7 +351,9 @@ function options(g, offset, min, max) {
 
                 if (z <= a[2].length) {
                     out.push([
-                        pref[0][x] + pref[1][y] + pref[2][z],
+                        pref[0][x] +
+                        pref[1][y] +
+                        pref[2][z],
                         x, y, z, n
                     ]);
                 }
@@ -284,9 +375,11 @@ export function cheapest(ids, g) {
         i > 18 ||
         o > 8 ||
         ids.length + di + doo > 24
-    ) return null;
+    ) {
+        return null;
+    }
 
-    if (valid(ids)) return {cost: 0, ids: []};
+    if (valid(ids)) return { cost: 0, ids: [] };
 
     let extra = Math.min(
         24 - ids.length - di - doo,
@@ -298,8 +391,15 @@ export function cheapest(ids, g) {
     let best = null;
 
     for (let lim of extra ? [0, extra] : [0]) {
-        let ia = options(g, 0, di, Math.min(18 - i, di + lim));
-        let oa = options(g, 3, doo, Math.min(8 - o, doo + lim));
+        let ia = options(
+            g, 0, di,
+            Math.min(18 - i, di + lim)
+        );
+
+        let oa = options(
+            g, 3, doo,
+            Math.min(8 - o, doo + lim)
+        );
 
         for (let a of ia) {
             if (ib + a[3] < 2) continue;
@@ -338,8 +438,16 @@ export function cheapest(ids, g) {
         : null;
 }
 
-export function witness(r, buyer = null, pid = null, price = 0) {
-    let pool = ORDER.filter(i => !r.sold[i] && i !== pid);
+export function witness(
+    r,
+    buyer = null,
+    pid = null,
+    price = 0
+) {
+    let pool = ORDER.filter(
+        i => !r.sold[i] && i !== pid
+    );
+
     let ids = {};
     let budgets = {};
 
@@ -356,8 +464,9 @@ export function witness(r, buyer = null, pid = null, price = 0) {
         if (budgets[k] < 0) return null;
     }
 
-    let byBudget = [...keys]
-        .sort((a, b) => budgets[a] - budgets[b]);
+    let byBudget = [...keys].sort(
+        (a, b) => budgets[a] - budgets[b]
+    );
 
     const need = k =>
         counts(ids[k]).reduce(
@@ -370,11 +479,15 @@ export function witness(r, buyer = null, pid = null, price = 0) {
         ...(buyer
             ? [[...byBudget.filter(k => k !== buyer), buyer]]
             : []),
+
         byBudget,
-        [...keys].sort((a, b) =>
-            need(b) - need(a) ||
-            budgets[a] - budgets[b]
+
+        [...keys].sort(
+            (a, b) =>
+                need(b) - need(a) ||
+                budgets[a] - budgets[b]
         ),
+
         keys
     ];
 
@@ -394,7 +507,9 @@ export function witness(r, buyer = null, pid = null, price = 0) {
             out[k] = a;
 
             for (let i of a.ids) {
-                g[cat(i)].splice(g[cat(i)].indexOf(i), 1);
+                g[cat(i)].splice(
+                    g[cat(i)].indexOf(i), 1
+                );
             }
         }
 
@@ -408,14 +523,17 @@ const caches = new WeakMap();
 
 export function maxBid(r, k, pid) {
     let key = `${pid}:${Object.keys(r.sold).length}`;
+
     let entry = caches.get(r);
 
     if (!entry || entry.key !== key) {
-        entry = {key, values: {}};
+        entry = { key, values: {} };
         caches.set(r, entry);
     }
 
-    if (k in entry.values) return entry.values[k];
+    if (k in entry.values) {
+        return entry.values[k];
+    }
 
     let t = r.teams[k];
     let p = P[pid];
@@ -435,6 +553,8 @@ export function maxBid(r, k, pid) {
 
     return entry.values[k] = v;
 }
+
+// BID INCREMENTS
 
 export const nextBid = r =>
     !r.current
@@ -462,9 +582,13 @@ export function event(r, kind, text, extra = {}) {
     r.version++;
 }
 
+// AUCTION START
+
 export function start(r, now = clock()) {
     r.phase = 'auction';
+
     event(r, 'start', 'The mega auction is live');
+
     advance(r, now);
 }
 
@@ -473,14 +597,17 @@ export function advance(r, now) {
         if (
             !r.round &&
             r.unsold.length &&
-            !keys.every(k => r.teams[k].squad.length === 24)
+            !keys.every(
+                k => r.teams[k].squad.length === 24
+            )
         ) {
             r.round = 1;
 
-            r.queue = [...new Set(r.unsold)].sort((a, b) =>
-                +!r.nominations.includes(a) -
-                +!r.nominations.includes(b) ||
-                P[b].rating - P[a].rating
+            r.queue = [...new Set(r.unsold)].sort(
+                (a, b) =>
+                    +!r.nominations.includes(a) -
+                    +!r.nominations.includes(b) ||
+                    P[b].rating - P[a].rating
             );
 
             r.cursor = 0;
@@ -489,7 +616,7 @@ export function advance(r, now) {
             event(
                 r,
                 'set',
-                'Accelerated auction • unsold players restart at base price'
+                'Accelerated auction: unsold players restart at base price'
             );
         } else {
             finish(r);
@@ -501,26 +628,41 @@ export function advance(r, now) {
     r.bid = 0;
     r.highest = null;
 
-    // Start every new player with 5 seconds.
-    r.deadline = now + 5;
-
-    r.bot_at = now + .28;
+    r.deadline = now + bidWindow(r);
+    r.bot_at = now + botDelay(r);
     r.version++;
 }
 
-export function bid(r, k, amount, now, expected, version) {
+// PROCESS BID
+
+export function bid(
+    r,
+    k,
+    amount,
+    now,
+    expected,
+    version
+) {
     if (
         r.phase !== 'auction' ||
         r.paused ||
         !r.current ||
         now >= r.deadline
-    ) throw Error('Bidding window closed');
+    ) {
+        throw Error('Bidding window closed');
+    }
 
-    if (expected !== undefined && expected !== r.current) {
+    if (
+        expected !== undefined &&
+        expected !== r.current
+    ) {
         throw Error('Player has changed');
     }
 
-    if (version !== undefined && version !== r.version) {
+    if (
+        version !== undefined &&
+        version !== r.version
+    ) {
         throw Error('Bid state changed; try again');
     }
 
@@ -541,10 +683,10 @@ export function bid(r, k, amount, now, expected, version) {
     r.highest = k;
     r.bid = amount;
 
-    // Reset to 5 seconds after each accepted bid.
-    r.deadline = now + 5;
+    // Reset to the host-selected duration.
+    r.deadline = now + bidWindow(r);
 
-    r.bot_at = now + .28;
+    r.bot_at = now + botDelay(r);
 
     event(
         r,
@@ -558,6 +700,8 @@ export function bid(r, k, amount, now, expected, version) {
     );
 }
 
+// PLAYER SALE
+
 export function sell(r, now) {
     let id = r.current;
     let k = r.highest;
@@ -568,7 +712,6 @@ export function sell(r, now) {
         t.purse -= r.bid;
         t.squad.push(id);
 
-        // Permanent chronological sale tracking.
         r.sold[id] = {
             team: k,
             price: r.bid,
@@ -592,33 +735,46 @@ export function sell(r, now) {
             r,
             'unsold',
             P[id].name + ' remains unsold',
-            {player: id}
+            { player: id }
         );
     }
 
     r.current = null;
     r.highest = null;
     r.bid = 0;
-    r.deadline = now + .8;
+    r.deadline = now + 0.8;
 }
+
+// BEST PLAYING XI
 
 export function optimize(t) {
     t.xi = bestXI(t.squad);
 
-    t.keeper = t.xi.find(i => P[i].role === 'WK');
+    t.keeper = t.xi.find(
+        i => P[i].role === 'WK'
+    );
 
-    t.captain = [...t.xi]
-        .sort((a, b) => P[b].rating - P[a].rating)[0];
+    t.captain = [...t.xi].sort(
+        (a, b) => P[b].rating - P[a].rating
+    )[0];
 
     t.impact = null;
 }
+
+// FINAL SQUAD COMPLETION
 
 export function finish(r) {
     let w = witness(r);
 
     if (!w) {
         r.phase = 'blocked';
-        event(r, 'error', 'No valid completion allocation found');
+
+        event(
+            r,
+            'error',
+            'No valid completion allocation found'
+        );
+
         return;
     }
 
@@ -666,79 +822,400 @@ export function finish(r) {
     );
 }
 
-const targets = {
-    BAT: 5,
-    WK: 2,
-    BOWL: 6,
-    AR: 5
+// ADAPTIVE AI FRANCHISE MANAGERS
+
+const plans = {
+    CSK: { BAT: 5, WK: 2, BOWL: 6, AR: 5 },
+    MI:  { BAT: 5, WK: 2, BOWL: 7, AR: 4 },
+    RCB: { BAT: 6, WK: 2, BOWL: 6, AR: 4 },
+    KKR: { BAT: 4, WK: 2, BOWL: 6, AR: 6 },
+    GT:  { BAT: 5, WK: 2, BOWL: 7, AR: 4 },
+    SRH: { BAT: 6, WK: 2, BOWL: 6, AR: 4 },
+    RR:  { BAT: 5, WK: 3, BOWL: 6, AR: 4 },
+    DC:  { BAT: 5, WK: 2, BOWL: 7, AR: 4 },
+    PBKS:{ BAT: 5, WK: 2, BOWL: 5, AR: 6 },
+    LSG: { BAT: 5, WK: 2, BOWL: 7, AR: 4 }
 };
 
-const prefs = {
-    CSK: 'WK',
-    MI: 'BOWL',
-    RCB: 'BAT',
-    KKR: 'AR',
-    GT: 'BAT',
-    SRH: 'BAT',
-    RR: 'WK',
-    DC: 'BOWL',
-    PBKS: 'AR',
-    LSG: 'BOWL'
+const aggression = {
+    CSK: 0.98,
+    MI: 1.06,
+    RCB: 1.13,
+    KKR: 1.06,
+    GT: 1.01,
+    SRH: 1.10,
+    RR: 1.00,
+    DC: 1.02,
+    PBKS: 1.14,
+    LSG: 1.04
 };
+
+const roleBudget = {
+    BAT: 0.31,
+    WK: 0.14,
+    BOWL: 0.33,
+    AR: 0.22
+};
+
+const clip = (n, a, b) =>
+    Math.max(a, Math.min(b, n));
+
+const botDelay = r =>
+    0.62 + 0.52 *
+    rng(`${r.seed}:delay:${r.version}`)();
+
+const snapshotCache = new WeakMap();
+
+// Evaluate the current auction market.
+
+function market(r) {
+    let n = Object.keys(r.sold).length;
+
+    let old = snapshotCache.get(r);
+
+    if (old && old.n === n) return old;
+
+    let pool = PLAYERS.filter(
+        p => !r.sold[p.id]
+    );
+
+    let byRole = Object.fromEntries(
+        ROLES.map(role => [
+            role,
+            pool.filter(p => p.role === role)
+        ])
+    );
+
+    let demand = Object.fromEntries(
+        ROLES.map(role => [
+            role,
+            keys.reduce(
+                (sum, k) =>
+                    sum + Math.max(
+                        0,
+                        plans[k][role] -
+                        r.teams[k].squad.filter(
+                            id => P[id].role === role
+                        ).length
+                    ),
+                0
+            )
+        ])
+    );
+
+    let spent = Object.values(r.sold)
+        .reduce((a, b) => a + b.price, 0);
+
+    let expected = Object.keys(r.sold)
+        .reduce((a, id) => a + reference(P[id]), 0);
+
+    let inflation = n >= 8
+        ? clip(
+            spent / Math.max(1, expected),
+            0.86,
+            1.18
+        )
+        : 1;
+
+    let out = {
+        n,
+        byRole,
+        demand,
+        inflation
+    };
+
+    snapshotCache.set(r, out);
+
+    return out;
+}
+
+// Historical price or estimated valuation.
+
+function reference(p) {
+    let history = p.history?.at(-1);
+
+    return history?.price ?? Math.max(
+        p.base,
+        Math.round(
+            25 + 2200 * ((p.rating - 70) / 30) ** 3
+        )
+    );
+}
+
+// Recent IPL performance adjustment.
+
+function form(p) {
+    let s = p.stats?.['2026'];
+
+    if (!s) return 1;
+
+    if (p.role === 'BOWL') {
+        return Number.isFinite(s.wickets)
+            ? clip(
+                1 + (s.wickets - 15) * 0.005,
+                0.94,
+                1.08
+            )
+            : 1;
+    }
+
+    let v = 1;
+
+    if (Number.isFinite(s.runs)) {
+        v += clip(
+            (s.runs - 350) / 5000,
+            -0.04,
+            0.06
+        );
+    }
+
+    if (Number.isFinite(s.strike_rate)) {
+        v += clip(
+            (s.strike_rate - 140) / 1000,
+            -0.025,
+            0.04
+        );
+    }
+
+    return clip(v, 0.94, 1.08);
+}
+
+// REAL-TIME AI PLAYER VALUATION
 
 export function valuation(r, k, p) {
     let t = r.teams[k];
-    let [i, o, w] = counts(t.squad);
 
-    let num = t.squad.filter(
-        x => P[x].role === p.role
+    let [i, o, w, b, ib] = counts(t.squad);
+
+    let ids = t.squad;
+    let plan = plans[k];
+    let n = ids.length;
+
+    let own = ids.filter(
+        id => P[id].role === p.role
+    );
+
+    let need = Math.max(
+        0,
+        plan[p.role] - own.length
+    );
+
+    let m = market(r);
+    let ref = reference(p);
+    let historical = !!p.history?.length;
+
+    let alternatives = m.byRole[p.role].filter(
+        q =>
+            q.id !== p.id &&
+            q.rating >= p.rating - 3 &&
+            q.overseas === p.overseas
     ).length;
 
-    let history = p.history.at(-1);
+    let demand = m.demand[p.role];
 
-    let base = history?.price ?? Math.max(
-        p.base,
-        Math.round(28 + ((p.rating - 70) / 30) ** 2.5 * 1900)
+    let scarcity = clip(
+        1 +
+        (
+            demand /
+            Math.max(1, m.byRole[p.role].length) -
+            0.8
+        ) * 0.18 +
+        (alternatives < 4 ? 0.11 : 0),
+        0.91,
+        1.22
     );
 
-    let need =
-        (num < targets[p.role] ? 1.18 : .67) *
-        (prefs[k] === p.role ? 1.12 : 1) *
-        (p.overseas && o < 6 ? 1.12 : 1) *
-        (p.role === 'WK' && !w ? 1.22 : 1);
+    let roleFit = need ? 1.13 : 0.56;
 
-    let value = Math.floor(
-        base * need *
-        (.82 + .34 * rng(`${r.seed}:${k}:${p.id}`)())
-    );
-
-    if (history) {
-        value = Math.max(
-            Math.floor(base * .7),
-            Math.min(Math.floor(base * 1.3), value)
-        );
+    if (
+        own.length &&
+        own.every(id => P[id].rating >= p.rating)
+    ) {
+        roleFit *= 0.91;
     }
 
-    if (t.squad.length >= 18) {
-        value = Math.min(
-            value,
-            Math.floor(t.purse * .35)
-        );
+    if (p.role === 'WK' && !w) {
+        roleFit *= 1.24;
     }
 
     if (
-        t.squad.length < 18 &&
-        (p.overseas ? o < 6 : i < 12) &&
-        num < targets[p.role]
+        ['BOWL', 'AR'].includes(p.role) &&
+        b < 5
+    ) {
+        roleFit *= 1.09;
+    }
+
+    if (
+        ['BOWL', 'AR'].includes(p.role) &&
+        !p.overseas &&
+        ib < 2
+    ) {
+        roleFit *= 1.06;
+    }
+
+    let nationality = p.overseas
+        ? (o < 6 ? 1.13 : 0.84)
+        : (i < 12 ? 1.11 : 0.94);
+
+    if (
+        p.overseas &&
+        ids.filter(
+            id =>
+                P[id].overseas &&
+                P[id].rating >= p.rating
+        ).length >= 4
+    ) {
+        nationality *= 0.76;
+    }
+
+    let spentRole = own.reduce(
+        (sum, id) => sum + (r.sold[id]?.price || 0),
+        0
+    );
+
+    let budgetPressure = clip(
+        1 +
+        (12500 * roleBudget[p.role] - spentRole) /
+        12500,
+        0.82,
+        1.16
+    );
+
+    let elite = ids.filter(
+        id => P[id].rating >= 93
+    ).length;
+
+    let eliteFactor = p.rating >= 93
+        ? (
+            elite < 2
+                ? 1.19
+                : elite >= 4
+                    ? 0.70
+                    : 1
+        )
+        : 1;
+
+    let rivals = (r.events || [])
+        .filter(
+            e =>
+                e.kind === 'bid' &&
+                e.player === p.id &&
+                e.team !== k
+        )
+        .slice(-12);
+
+    let rivalCount = new Set(
+        rivals.map(e => e.team)
+    ).size;
+
+    let contested =
+        need && alternatives < 6
+            ? 1 + Math.min(0.06, rivalCount * 0.015)
+            : 1;
+
+    let value =
+        ref *
+        roleFit *
+        nationality *
+        scarcity *
+        aggression[k] *
+        budgetPressure *
+        eliteFactor *
+        form(p) *
+        m.inflation *
+        contested *
+        (
+            0.93 +
+            0.14 * rng(
+                `${r.seed}:value:${k}:${p.id}`
+            )()
+        );
+
+    // Historic price ceiling.
+
+    if (historical) {
+        value = Math.min(ref * 1.30, value);
+    }
+
+    // Protect funds for future purchases.
+
+    let remaining = Math.max(0, 18 - n - 1);
+
+    let afterI = i + +!p.overseas;
+    let afterO = o + +p.overseas;
+
+    let mandatory =
+        Math.max(0, 12 - afterI) +
+        Math.max(0, 6 - afterO);
+
+    let reserveSlots = Math.max(
+        remaining,
+        mandatory
+    );
+
+    let futurePerSlot =
+        r.round
+            ? 95
+            : p.rating >= 93
+                ? 260
+                : p.rating >= 85
+                    ? 190
+                    : 110;
+
+    let pace = Math.max(
+        p.base,
+        t.purse - reserveSlots * futurePerSlot
+    );
+
+    let share = n < 8
+        ? (p.rating >= 93 ? 0.25 : 0.17)
+        : n < 15
+            ? 0.28
+            : 0.55;
+
+    if (n >= 18) share = 0.42;
+
+    let slotCap = Math.max(
+        p.base,
+        Math.floor(t.purse * share)
+    );
+
+    if (
+        n < 18 &&
+        need &&
+        (p.overseas ? o < 6 : i < 12)
     ) {
         value = Math.max(value, p.base);
     }
 
-    return value;
+    if (
+        n >= 18 &&
+        !need &&
+        p.rating < 85
+    ) {
+        value = Math.min(value, p.base);
+    }
+
+    return Math.max(
+        0,
+        Math.floor(
+            Math.min(
+                value,
+                pace,
+                slotCap,
+                t.purse
+            )
+        )
+    );
 }
 
+// LIVE AI BIDDING LOOP
+
 export function tick(r, now = clock()) {
-    if (r.phase !== 'auction' || r.paused) {
+    if (
+        r.phase !== 'auction' ||
+        r.paused
+    ) {
         return false;
     }
 
@@ -760,28 +1237,36 @@ export function tick(r, now = clock()) {
 
     let amount = nextBid(r);
     let p = P[r.current];
+
     let random = rng(`${r.seed}:${r.version}`);
+
+    // Recalculate AI interest after each accepted bid.
 
     let choices = keys.filter(k =>
         !r.teams[k].owner &&
         k !== r.highest &&
-        r.teams[k].purse >= amount &&
-        valuation(r, k, p) >= amount
+        r.teams[k].purse >= amount
     )
-    .map(k => [random(), k])
-    .sort((a, b) => a[0] - b[0]);
+    .map(k => ({
+        k,
+        v: valuation(r, k, p),
+        jitter: 0.88 + 0.24 * random()
+    }))
+    .filter(c => c.v >= amount)
+    .sort(
+        (a, b) =>
+            b.v * b.jitter -
+            a.v * a.jitter
+    );
 
-    for (let [, k] of choices) {
+    for (let { k } of choices) {
         try {
             bid(r, k, amount, now);
-
-            r.bot_at = now + .48;
-
             return true;
         } catch {}
     }
 
-    r.bot_at = now + 4;
+    r.bot_at = now + 0.65;
 
     return false;
 }
